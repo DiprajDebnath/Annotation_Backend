@@ -218,6 +218,95 @@ docker compose up -d --build
 docker compose exec api uv run --no-sync alembic current
 ```
 
+## Updating an Existing Server (Preserving Database Data)
+
+> **Important:**
+> - Never run `docker compose down -v` (`-v` deletes the `postgres_data` volume).
+> - Keep the project directory named `Annotation_Backend` so Docker Compose reuses the same `postgres_data` volume.
+
+### If the server was previously copied without `.git` (one-time switch to Git)
+
+```bash
+cd ~/Annotation_Backend
+docker compose down
+
+cd ~
+mv Annotation_Backend Annotation_Backend.bak
+git clone https://github.com/<username>/Annotation_Backend.git Annotation_Backend
+cp Annotation_Backend.bak/.env Annotation_Backend/.env
+```
+
+### If the server is already a `git clone`
+
+```bash
+cd ~/Annotation_Backend
+git pull origin main
+```
+
+### Ensure `JWT_SECRET_KEY`, rebuild, and verify
+
+```bash
+cd ~/Annotation_Backend
+grep -q "^JWT_SECRET_KEY=" .env || echo "JWT_SECRET_KEY=$(openssl rand -hex 32)" >> .env
+
+docker compose up -d --build
+docker compose exec api uv run --no-sync alembic current
+curl http://localhost:8000/health
+```
+
+If the database already had users created before JWT authentication was added (`0003_add_user_password_hash`), set/promote an admin password via CLI:
+
+```bash
+docker compose exec api uv run --no-sync python scripts/create_admin.py \
+  --username admin \
+  --email admin@example.org \
+  --password "StrongPassword123!"
+```
+
+*(Once verified, remove the old backup if created: `rm -rf ~/Annotation_Backend.bak`.)*
+
+## Git & GitHub Workflow
+
+### First-time setup & push
+
+```bash
+cd Annotation_Backend
+git init -b main
+git config user.name "Your Name"
+git config user.email "you@example.com"
+git add .
+git commit -m "Initial commit: CSI Annotation Backend"
+```
+
+Authenticate with GitHub CLI (recommended — avoids HTTPS `403` token/password errors):
+
+```bash
+gh auth login
+gh auth setup-git
+```
+
+Create or link the remote repository and push:
+
+```bash
+# Option A: create a new GitHub repo and push
+gh repo create Annotation_Backend --private --source=. --remote=origin --push
+
+# Option B: push to an existing empty GitHub repo
+git remote add origin https://github.com/<username>/<repo>.git
+git push -u origin main
+```
+
+> **Note:** If pushing over HTTPS without `gh`, enter a GitHub **Personal Access Token** (not your account password) with `repo` scope (classic PAT) or `Contents: Read and write` on the repository (fine-grained PAT).
+
+### Subsequent pushes
+
+```bash
+git status
+git add .
+git commit -m "Describe your update"
+git push
+```
+
 Interactive OpenAPI docs are available at `http://localhost:8000/docs` and health check at `GET /health`.
 
 For full architecture, ER schema, state machines, validation rules, and system design, see [docs/SYSTEM_DOCUMENTATION.md](docs/SYSTEM_DOCUMENTATION.md). For full request/response examples and endpoint reference, see [docs/API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md).
