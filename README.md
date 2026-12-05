@@ -313,18 +313,52 @@ For full architecture, ER schema, state machines, validation rules, and system d
 
 ## API Endpoints (`/api/v1`)
 
-| Group | Method & Path | Description |
-| --- | --- | --- |
-| Health | `GET /health` | API and database connectivity check (public) |
-| Auth | `POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`, `POST /api/v1/auth/change-password` | Register (first user = `admin`), login for JWT, inspect current user, change password |
-| Users | `POST /api/v1/users`, `GET /api/v1/users`, `GET /api/v1/users/{id}`, `PATCH /api/v1/users/{id}` | Manage annotators, reviewers, and admins (role-gated) |
-| Projects | `POST /api/v1/projects`, `GET /api/v1/projects`, `GET /api/v1/projects/{id}`, `PATCH /api/v1/projects/{id}`, `DELETE /api/v1/projects/{id}` | Manage annotation projects |
-| Categories | `POST /api/v1/projects/{id}/categories`, `GET /api/v1/projects/{id}/categories`, `PATCH /api/v1/projects/{id}/categories/{category_id}`, `DELETE /api/v1/projects/{id}/categories/{category_id}` | Configure project CSI categories |
-| Sentences | `POST /api/v1/projects/{id}/sentences`, `POST /api/v1/projects/{id}/sentences/bulk`, `GET /api/v1/projects/{id}/sentences`, `GET /api/v1/projects/{id}/sentences/next`, `GET/PATCH/DELETE /api/v1/sentences/{id}` | Import, browse, queue (supports `voted_only` & `voting_status`), and update source sentences |
-| Candidate Voting | `POST /api/v1/projects/{id}/candidates/import`, `POST /api/v1/projects/{id}/candidates/import-jsonl`, `GET /api/v1/projects/{id}/voting/next`, `GET /api/v1/projects/{id}/voting/stats`, `GET /api/v1/projects/{id}/voting/export`, `GET /api/v1/sentences/{id}/voting`, `POST /api/v1/sentences/{id}/votes`, `GET /api/v1/sentences/{id}/voting/results`, `POST /api/v1/sentences/{id}/voting/resolve` | Import paired model CSI candidates, run blind A/B voting, resolve winners, and export winning CSI datasets |
-| Submissions | `POST /api/v1/submissions`, `GET /api/v1/submissions`, `GET /api/v1/submissions/{id}`, `PATCH /api/v1/submissions/{id}`, `POST /api/v1/submissions/{id}/review`, `DELETE /api/v1/submissions/{id}` | Create, edit, submit, and review adaptations |
-| CSI Spans | `POST /api/v1/submissions/{id}/annotations`, `PATCH /api/v1/submissions/{id}/annotations/{annotation_id}`, `DELETE /api/v1/submissions/{id}/annotations/{annotation_id}` | Granular CSI span CRUD |
-| Export | `GET /api/v1/projects/{id}/export?format=jsonl\|json` | Export annotated dataset |
+| Group | Method & Path | Who Can Call | Key Inputs | Use / Purpose |
+| --- | --- | --- | --- | --- |
+| **Health** | `GET /health` | Public | — | Check API status and PostgreSQL connectivity (`SELECT 1`) for Docker/load-balancer health probes. |
+| **Auth** | `POST /api/v1/auth/register` | Public | `username`, `email`, `display_name`, `password`, `cultural_background?` | Self-register an account and get a JWT `access_token`. First user in DB becomes `admin`; all others become `annotator`. |
+| **Auth** | `POST /api/v1/auth/login` | Public | `username_or_email`, `password` | Authenticate with username or email and receive a JWT `access_token` + user profile. |
+| **Auth** | `GET /api/v1/auth/me` | Any authenticated | Bearer JWT | Fetch the currently logged-in user's profile (`id`, `role`, etc.) on app startup/refresh. |
+| **Auth** | `POST /api/v1/auth/change-password` | Any authenticated | `current_password`, `new_password` | Change the currently logged-in user's password. |
+| **Users** | `POST /api/v1/users` | `admin` | `username`, `email`, `display_name`, `password`, `role`, `cultural_background?` | Create a new user account with an explicit role (`admin`, `reviewer`, `annotator`). |
+| **Users** | `GET /api/v1/users` | `reviewer`, `admin` | `?role=&is_active=&limit=&offset=` | List users with optional role and active-status filters. |
+| **Users** | `GET /api/v1/users/{user_id}` | Self, `reviewer`, `admin` | `user_id` | View a user's profile (`annotator` can only fetch their own ID). |
+| **Users** | `PATCH /api/v1/users/{user_id}` | Self (profile) / `admin` (all) | `display_name?`, `cultural_background?`, `role?`, `is_active?` | Update profile fields (self) or change `role`/`is_active` and other users (`admin` only). |
+| **Projects** | `POST /api/v1/projects` | `admin` | `name`, `description?`, `language_code`, `source_culture?`, `csi_categories?` | Create an annotation project and optionally seed its CSI category taxonomy atomically. |
+| **Projects** | `GET /api/v1/projects` | Any authenticated | `?limit=&offset=` | List all annotation projects. |
+| **Projects** | `GET /api/v1/projects/{project_id}` | Any authenticated | `project_id` | Fetch a project's metadata along with its configured `csi_categories`. |
+| **Projects** | `PATCH /api/v1/projects/{project_id}` | `admin` | `name?`, `description?`, `language_code?`, `source_culture?` | Update project metadata. |
+| **Projects** | `DELETE /api/v1/projects/{project_id}` | `admin` | `project_id` | Delete a project and cascade-delete all its categories, sentences, candidates, votes, and submissions. |
+| **Categories** | `POST /api/v1/projects/{project_id}/categories` | `admin` | `name`, `code`, `description?`, `color_hex?`, `display_order?` | Add a new CSI category to a project. |
+| **Categories** | `GET /api/v1/projects/{project_id}/categories` | Any authenticated | `project_id` | List a project's CSI categories ordered by `display_order` and `name`. |
+| **Categories** | `PATCH /api/v1/projects/{project_id}/categories/{category_id}` | `admin` | `name?`, `code?`, `description?`, `color_hex?`, `display_order?` | Edit an existing CSI category's label, code, color, or order. |
+| **Categories** | `DELETE /api/v1/projects/{project_id}/categories/{category_id}` | `admin` | `project_id`, `category_id` | Remove an unused CSI category (`409` if any `CSIAnnotation` references it). |
+| **Sentences** | `POST /api/v1/projects/{project_id}/sentences` | `admin` | `external_id?`, `text`, `source_culture?`, `metadata_json?` | Add a single source sentence to a project. |
+| **Sentences** | `POST /api/v1/projects/{project_id}/sentences/bulk` | `admin` | `sentences[]` (1–5,000 items) | Bulk-import source sentences into a project preserving import order. |
+| **Sentences** | `GET /api/v1/projects/{project_id}/sentences` | Any authenticated | `?status=&voting_status=&voted_only=&source_culture=&search=&limit=&offset=` | Browse/search sentences in a project, including each sentence's `winning_candidate` if resolved. |
+| **Sentences** | `GET /api/v1/projects/{project_id}/sentences/next` | Any authenticated | `?target_culture=&annotator_id?=&voted_only=&voting_status=` | **Stage 2 queue:** fetch the next unadapted sentence for `(annotator, target_culture)`; with `voted_only=true`, returns only voting winners with `winning_candidate.csi_items`. |
+| **Sentences** | `GET /api/v1/sentences/{sentence_id}` | Any authenticated | `sentence_id` | Fetch a single source sentence and its `winning_candidate` summary. |
+| **Sentences** | `PATCH /api/v1/sentences/{sentence_id}` | `admin` | `external_id?`, `text?`, `source_culture?`, `metadata_json?`, `status?` | Update sentence fields or mark it `archived`/`completed`. |
+| **Sentences** | `DELETE /api/v1/sentences/{sentence_id}` | `admin` | `sentence_id` | Permanently delete a sentence and all its candidates, votes, and submissions. |
+| **Voting** | `POST /api/v1/projects/{project_id}/candidates/import` | `admin` | `source_name`, `records[]`, `create_missing_categories?`, `auto_resolve_identical?` | Import a JSON batch of pre-annotated CSI candidates from one model/source, matching sentences by `external_id`/`text`. |
+| **Voting** | `POST /api/v1/projects/{project_id}/candidates/import-jsonl` | `admin` | `source_name`, `jsonl_content`, `create_missing_categories?`, `auto_resolve_identical?` | Same as above, parsing raw `.jsonl` file text directly. |
+| **Voting** | `GET /api/v1/projects/{project_id}/voting/next` | Any authenticated (`blind=false` needs `reviewer`/`admin`) | `?voter_id?=&unresolved_only=&include_tied=&blind=` | **Stage 1 queue:** fetch the next sentence with 2+ candidates not yet voted on by this user, with blinded/shuffled `Option A` / `Option B`. |
+| **Voting** | `GET /api/v1/sentences/{sentence_id}/voting` | Any authenticated (`blind=false` needs `reviewer`/`admin`) | `?voter_id?=&blind=` | Fetch the voting prompt for a specific sentence (includes `existing_vote` if the user already voted). |
+| **Voting** | `POST /api/v1/sentences/{sentence_id}/votes` | Any authenticated | `choice` (`candidate`/`tie`/`neither`), `candidate_id?`, `voter_id?`, `comment?`, `min_votes?` | Cast or update a user's vote; recalculates tallies and auto-resolves `winning_candidate_id` on highest vote count. |
+| **Voting** | `GET /api/v1/sentences/{sentence_id}/voting/results` | `reviewer`, `admin` | `sentence_id` | View unblinded candidate `source_name`s, per-candidate vote counts, winner, and individual votes. |
+| **Voting** | `POST /api/v1/sentences/{sentence_id}/voting/resolve` | `reviewer`, `admin` | `winning_candidate_id`, `resolved_by_id?` | Manually break a tie or override the winning candidate for a sentence. |
+| **Voting** | `GET /api/v1/projects/{project_id}/voting/stats` | Any authenticated | `project_id` | View project-wide voting progress (`pending`/`tied`/`resolved`) and per-source win & vote totals. |
+| **Voting** | `GET /api/v1/projects/{project_id}/voting/export` | `reviewer`, `admin` | `?format=jsonl\|json&resolved_only=` | Export winning Stage 1 CSI annotations (`csi_items`, `winning_source`, vote counts) as JSONL or JSON. |
+| **Submissions** | `POST /api/v1/submissions` | Any authenticated | `source_sentence_id`, `target_culture`, `adapted_text?`, `notes?`, `submit`, `csi_annotations[]`, `annotator_id?` | Create a cultural adaptation draft or submit it (`submit=true` requires `adapted_text`) with validated CSI spans. |
+| **Submissions** | `GET /api/v1/submissions` | Any authenticated (scoped) | `?project_id=&source_sentence_id=&annotator_id=&target_culture=&status=&limit=&offset=` | List adaptation submissions (`annotator` sees only their own; `reviewer`/`admin` see all). |
+| **Submissions** | `GET /api/v1/submissions/{submission_id}` | Owner, `reviewer`, `admin` | `submission_id` | Fetch a single adaptation submission and all its `csi_annotations`. |
+| **Submissions** | `PATCH /api/v1/submissions/{submission_id}` | Owner, `admin` | `adapted_text?`, `notes?`, `submit?`, `csi_annotations?` | Update adapted text/notes, toggle `draft`/`submitted`, or atomically replace all CSI span annotations. |
+| **Submissions** | `POST /api/v1/submissions/{submission_id}/review` | `reviewer`, `admin` | `status` (`approved` / `needs_revision`), `review_comment?`, `reviewed_by_id?` | Approve a submitted adaptation or send it back for revision (`409` on `draft` submissions). |
+| **Submissions** | `DELETE /api/v1/submissions/{submission_id}` | Owner, `admin` | `submission_id` | Delete an adaptation submission and its CSI annotations. |
+| **CSI Spans** | `POST /api/v1/submissions/{submission_id}/annotations` | Owner, `admin` | `CSIAnnotationInput` | Append a single CSI span (`category_id`, source/target offsets, `equivalent_csi`, strategy) to a submission. |
+| **CSI Spans** | `PATCH /api/v1/submissions/{submission_id}/annotations/{annotation_id}` | Owner, `admin` | `CSIAnnotationPatch` | Partially update one CSI span (re-slices `source_span_text` automatically if offsets change). |
+| **CSI Spans** | `DELETE /api/v1/submissions/{submission_id}/annotations/{annotation_id}` | Owner, `admin` | `submission_id`, `annotation_id` | Remove a single CSI span from a submission. |
+| **Export** | `GET /api/v1/projects/{project_id}/export` | `reviewer`, `admin` | `?format=jsonl\|json&target_culture=&status=` | Export the final Stage 2 adapted dataset (source/adapted text, `winning_source`, annotator info, and CSI spans) as streaming JSONL or JSON. |
 
 ## Running Tests & Linter
 
